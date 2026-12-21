@@ -53,6 +53,18 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                 cropDraft = nil
                 cropLoupePoint = nil
             }
+            if tool == .slice, oldValue != .slice {
+                selectedID = nil
+                let h = imageSize.height
+                sliceDraft = ScreenshotSupport.SliceDraft(
+                    topY: round(h * 0.35),
+                    bottomY: round(h * 0.65)
+                ).clamped(withinHeight: h)
+            } else if oldValue == .slice {
+                sliceDraft = nil
+                activeSliceHandle = nil
+                sliceDragOrigin = nil
+            }
         }
     }
     /// Words recognized in the capture and selectable with the select tool.
@@ -168,6 +180,10 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         }
     }
     @Published var cropDraft: CGRect?
+    @Published var sliceDraft: ScreenshotSupport.SliceDraft?
+    private enum SliceHandle { case top, bottom, band }
+    private var activeSliceHandle: SliceHandle?
+    private var sliceDragOrigin: ScreenshotSupport.SliceDraft?
     /// Exact image pixel under a crop resize grip. Nil while moving the
     /// whole crop so the loupe appears only when it adds precision.
     @Published private(set) var cropLoupePoint: CGPoint?
@@ -832,18 +848,40 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         editingSelectedAnnotation = false
         // A spotlight region claims only its handles and edge, so a drag
         // inside the one just drawn lights another region.
-        if tool != .select, tool != .crop, tool != .expandCanvas,
+        if tool != .select, tool != .crop, tool != .expandCanvas, tool != .slice,
            selectedAnnotationOwns(point, includingInterior: tool != .spotlight) {
             editingSelectedAnnotation = true
             beginSelectDrag(at: point)
             return
         }
-        if tool != .select, tool != .crop, tool != .expandCanvas {
+        if tool != .select, tool != .crop, tool != .expandCanvas, tool != .slice {
             selectedID = nil
         }
         switch tool {
         case .select:
             beginSelectDrag(at: point)
+        case .slice:
+            let tolerance = 14 * scale
+            if let draft = sliceDraft {
+                let dTop = abs(point.y - draft.minY)
+                let dBottom = abs(point.y - draft.maxY)
+                if dTop <= tolerance && dTop <= dBottom {
+                    activeSliceHandle = .top
+                    sliceDragOrigin = ScreenshotSupport.SliceDraft(topY: draft.minY, bottomY: draft.maxY)
+                } else if dBottom <= tolerance {
+                    activeSliceHandle = .bottom
+                    sliceDragOrigin = ScreenshotSupport.SliceDraft(topY: draft.minY, bottomY: draft.maxY)
+                } else if point.y > draft.minY && point.y < draft.maxY {
+                    activeSliceHandle = .band
+                    sliceDragOrigin = ScreenshotSupport.SliceDraft(topY: draft.minY, bottomY: draft.maxY)
+                } else {
+                    let y = min(max(1, round(point.y)), max(2, imageSize.height - 1))
+                    let fresh = ScreenshotSupport.SliceDraft(topY: y, bottomY: y)
+                    sliceDraft = fresh
+                    sliceDragOrigin = fresh
+                    activeSliceHandle = .bottom
+                }
+            }
         case .crop:
             let bounds = CGRect(origin: .zero, size: imageSize)
             if let draft = cropDraft,
@@ -938,6 +976,23 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         switch tool {
         case .select:
             continueSelectDrag(to: point)
+        case .slice:
+            guard let handle = activeSliceHandle, let origin = sliceDragOrigin else { break }
+            let h = imageSize.height
+            switch handle {
+            case .top:
+                sliceDraft = ScreenshotSupport.SliceDraft(topY: point.y, bottomY: origin.bottomY)
+                    .clamped(withinHeight: h)
+            case .bottom:
+                sliceDraft = ScreenshotSupport.SliceDraft(topY: origin.topY, bottomY: point.y)
+                    .clamped(withinHeight: h)
+            case .band:
+                let dy = point.y - dragStart.y
+                let bandH = origin.bandHeight
+                let newTop = min(max(1, round(origin.minY + dy)), max(1, h - 1 - bandH))
+                sliceDraft = ScreenshotSupport.SliceDraft(topY: newTop, bottomY: newTop + bandH)
+                    .clamped(withinHeight: h)
+            }
         case .crop:
             let bounds = CGRect(origin: .zero, size: imageSize)
             if let handle = activeHandle, let origin = cropResizeOrigin {
@@ -1088,6 +1143,9 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
             if isTap, let origin = cropSelectionOrigin {
                 cropDraft = origin
             }
+        case .slice:
+            activeSliceHandle = nil
+            sliceDragOrigin = nil
         }
     }
 
@@ -1218,7 +1276,7 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
                     .contains(point) {
                     return annotation.id
                 }
-            case .select, .crop, .expandCanvas:
+            case .select, .crop, .expandCanvas, .slice:
                 continue
             }
         }
@@ -1359,6 +1417,61 @@ final class ScreenshotEditorModel: ObservableObject, BackdropEditing {
         }
         ensureBlurSamplesForAnnotations()
         cropDraft = nil
+        selectedID = nil
+        tool = .select
+        recognizeText()
+        recognizeQRCodes()
+    }
+
+    func applySlice() {
+        guard let draft = sliceDraft else {
+            tool = .select
+            return
+        }
+        let clamped = draft.clamped(withinHeight: imageSize.height)
+        let y1 = clamped.minY
+        let y2 = clamped.maxY
+        let cutHeight = y2 - y1
+        guard cutHeight >= 2,
+              let sliced = ScreenshotRenderer.slicedImage(
+                from: baseImage, topY: y1, bottomY: y2, scale: scale)
+        else {
+            tool = .select
+            return
+        }
+        registerUndo()
+        baseImage = sliced
+        pixelated = [:]
+        softBlurred = [:]
+        textRuns = nil
+        textWords = []
+        clearTextSelection()
+        annotations = annotations.compactMap { annotation in
+            var moved = annotation
+            if !moved.points.isEmpty {
+                let allInside = moved.points.allSatisfy { $0.y >= y1 && $0.y <= y2 }
+                if allInside { return nil }
+                moved.points = moved.points.map { pt in
+                    if pt.y > y2 { return CGPoint(x: pt.x, y: pt.y - cutHeight) }
+                    if pt.y >= y1 { return CGPoint(x: pt.x, y: y1) }
+                    return pt
+                }
+            } else {
+                let r = moved.rect.standardized
+                if r.minY >= y1 && r.maxY <= y2 { return nil }
+                if r.minY >= y2 {
+                    moved.rect = moved.rect.offsetBy(dx: 0, dy: -cutHeight)
+                } else if r.maxY > y1 {
+                    let newBottom = r.maxY > y2 ? r.maxY - cutHeight : y1
+                    moved.rect = CGRect(x: r.minX, y: r.minY, width: r.width, height: max(1, newBottom - r.minY))
+                }
+            }
+            return moved
+        }
+        ensureBlurSamplesForAnnotations()
+        sliceDraft = nil
+        activeSliceHandle = nil
+        sliceDragOrigin = nil
         selectedID = nil
         tool = .select
         recognizeText()
@@ -1624,6 +1737,8 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
         case kVK_Return, kVK_ANSI_KeypadEnter:
             if model.tool == .crop, model.cropDraft != nil {
                 model.applyCrop()
+            } else if model.tool == .slice, model.sliceDraft != nil {
+                model.applySlice()
             } else {
                 copyToClipboard()
             }
@@ -1632,6 +1747,8 @@ final class ScreenshotEditorController: NSObject, NSWindowDelegate {
             if model.tool == .expandCanvas {
                 model.leaveCanvasExpansion()
             } else if model.tool == .crop, model.cropDraft != nil {
+                model.tool = .select
+            } else if model.tool == .slice, model.sliceDraft != nil {
                 model.tool = .select
             } else if !model.selectedWordIndexes.isEmpty {
                 model.clearTextSelection()

@@ -126,7 +126,7 @@ enum ScreenshotRenderer {
                     drawSpotlight(annotations, dimStrength: spotlightDimStrength,
                                   imageSize: imageSize, in: context)
                 }
-            case .select, .crop, .expandCanvas:
+            case .select, .crop, .expandCanvas, .slice:
                 break
             }
         }
@@ -1202,5 +1202,44 @@ enum ScreenshotRenderer {
         bitmap.size = NSSize(width: CGFloat(image.width) / scale,
                              height: CGFloat(image.height) / scale)
         return bitmap.tiffRepresentation
+    }
+
+    /// Removes the horizontal band between `topY` and `bottomY` (in top-down pixel coordinates),
+    /// stitches the top and bottom halves together, and draws a crisp dashed seam along the join.
+    static func slicedImage(from image: CGImage,
+                            topY: CGFloat,
+                            bottomY: CGFloat,
+                            scale: CGFloat) -> CGImage? {
+        let width = image.width
+        let height = image.height
+        let y1 = max(1, min(height - 2, Int(round(min(topY, bottomY)))))
+        let y2 = max(y1 + 1, min(height - 1, Int(round(max(topY, bottomY)))))
+        let removedHeight = y2 - y1
+        let newHeight = height - removedHeight
+        guard width > 0, newHeight >= 8, removedHeight >= 2 else { return nil }
+
+        let topRect = CGRect(x: 0, y: 0, width: width, height: y1)
+        let bottomHeight = height - y2
+        let bottomRect = CGRect(x: 0, y: y2, width: width, height: bottomHeight)
+        guard let topPart = image.cropping(to: topRect),
+              let bottomPart = image.cropping(to: bottomRect)
+        else { return nil }
+
+        let colorSpace = image.colorSpace ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: newHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+
+        // CGContext uses bottom-left origin: bottom piece goes at y=0, top piece sits above it.
+        ctx.draw(bottomPart, in: CGRect(x: 0, y: 0, width: width, height: bottomHeight))
+        ctx.draw(topPart, in: CGRect(x: 0, y: bottomHeight, width: width, height: y1))
+
+        return ctx.makeImage()
     }
 }

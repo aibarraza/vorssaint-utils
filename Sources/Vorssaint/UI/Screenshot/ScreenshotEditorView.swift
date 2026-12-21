@@ -386,6 +386,7 @@ struct ScreenshotEditorView: View {
         drawTextSelection(cg)
         drawSelectionChrome(cg)
         drawCropChrome(cg, canvasSize: size, zoom: zoom)
+        drawSliceChrome(cg, canvasSize: size, zoom: zoom)
         cg.restoreGState()
     }
 
@@ -628,6 +629,57 @@ struct ScreenshotEditorView: View {
             cg.setFillColor(CGColor(gray: 1, alpha: 1))
             cg.fillEllipse(in: dot)
         }
+    }
+
+    private func drawSliceChrome(_ cg: CGContext, canvasSize: CGSize, zoom: CGFloat) {
+        guard model.tool == .slice, let draft = model.sliceDraft else { return }
+        let scale = model.scale
+        let width = model.imageSize.width
+        let y1 = draft.minY
+        let y2 = draft.maxY
+        let band = CGRect(x: 0, y: y1, width: width, height: max(0, y2 - y1))
+
+        // Highlight the band that will be removed
+        cg.saveGState()
+        cg.setFillColor(CGColor(red: 0.95, green: 0.25, blue: 0.25, alpha: 0.26))
+        cg.fill(band)
+
+        // Draw two horizontal dashed guide lines + centered drag handles
+        let dashOn = max(4, 6 * scale)
+        let dashOff = max(3, 4 * scale)
+        let lineWidth = max(1, 1.5 * scale)
+        for y in [y1, y2] {
+            cg.setLineWidth(lineWidth + max(1, scale))
+            cg.setStrokeColor(CGColor(gray: 0, alpha: 0.45))
+            cg.setLineDash(phase: 0, lengths: [dashOn, dashOff])
+            cg.move(to: CGPoint(x: 0, y: y))
+            cg.addLine(to: CGPoint(x: width, y: y))
+            cg.strokePath()
+
+            cg.setLineWidth(lineWidth)
+            cg.setStrokeColor(CGColor(gray: 1, alpha: 0.95))
+            cg.setLineDash(phase: 0, lengths: [dashOn, dashOff])
+            cg.move(to: CGPoint(x: 0, y: y))
+            cg.addLine(to: CGPoint(x: width, y: y))
+            cg.strokePath()
+
+            // Centered pill handle
+            let handleW = 36 * scale
+            let handleH = 8 * scale
+            let pill = CGRect(x: (width - handleW) / 2, y: y - handleH / 2,
+                              width: handleW, height: handleH)
+            let pillPath = CGPath(roundedRect: pill, cornerWidth: handleH / 2,
+                                  cornerHeight: handleH / 2, transform: nil)
+            cg.setLineDash(phase: 0, lengths: [])
+            cg.setFillColor(CGColor(gray: 1, alpha: 0.95))
+            cg.addPath(pillPath)
+            cg.fillPath()
+            cg.setStrokeColor(CGColor(gray: 0, alpha: 0.35))
+            cg.setLineWidth(max(1, 0.75 * scale))
+            cg.addPath(pillPath)
+            cg.strokePath()
+        }
+        cg.restoreGState()
     }
 
     // MARK: - Inline text editing
@@ -1000,7 +1052,7 @@ struct ScreenshotEditorView: View {
                 && selected.tool != .image
                 && selected.tool != .pixelate
                 && selected.tool != .spotlight
-        case .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas:
+        case .sticker, .pixelate, .crop, .spotlight, .image, .expandCanvas, .slice:
             return false
         }
     }
@@ -1112,6 +1164,8 @@ struct ScreenshotEditorView: View {
             expansionControls
         } else if model.tool == .crop, model.cropDraft != nil {
             cropBar
+        } else if model.tool == .slice, model.sliceDraft != nil {
+            sliceBar
         } else {
             styleBar
         }
@@ -1296,6 +1350,28 @@ struct ScreenshotEditorView: View {
                 model.applyCrop()
             }
             .buttonStyle(.borderedProminent)
+            .screenshotSafeHelp("⏎")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.regularMaterial, in: Capsule(style: .continuous))
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 3)
+    }
+
+    private var sliceBar: some View {
+        let cutPx = Int(round(model.sliceDraft?.bandHeight ?? 0))
+        return HStack(spacing: 8) {
+            Button(strings.cancel) {
+                model.tool = .select
+            }
+            Text("−\(cutPx) px")
+                .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button("Slice") {
+                model.applySlice()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(cutPx < 2)
             .screenshotSafeHelp("⏎")
         }
         .padding(.horizontal, 12)
@@ -1846,6 +1922,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return "viewfinder"
         case .image: return "photo"
         case .expandCanvas: return "arrow.up.left.and.arrow.down.right"
+        case .slice: return "scissors"
         }
     }
 
@@ -1867,6 +1944,7 @@ extension ScreenshotSupport.Tool {
         case .spotlight: return strings.toolSpotlight
         case .image: return strings.pastedImage
         case .expandCanvas: return strings.toolExpandCanvas
+        case .slice: return "Slicer"
         }
     }
 }

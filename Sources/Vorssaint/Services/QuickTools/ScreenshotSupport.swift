@@ -1812,7 +1812,7 @@ enum ScreenshotSupport {
         // Case order is the default rail order and therefore the default
         // mapping for keys 1 through 9. Put the common actions first.
         case select, arrow, pixelate, crop, text, sticker, rect, highlight,
-             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, image
+             freehand, line, ellipse, counter, redact, spotlight, expandCanvas, slice, image
 
         /// Content-only image annotations never appear in the tool rail.
         static var editorTools: [Tool] { allCases.filter { $0 != .image } }
@@ -1827,7 +1827,7 @@ enum ScreenshotSupport {
         var dragsRect: Bool {
             switch self {
             case .rect, .ellipse, .highlight, .pixelate, .redact, .spotlight: return true
-            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas, .image:
+            case .select, .arrow, .line, .freehand, .text, .sticker, .counter, .crop, .expandCanvas, .slice, .image:
                 return false
             }
         }
@@ -1842,7 +1842,7 @@ enum ScreenshotSupport {
         /// hand, so each falls back to arrow and the editor opens ready to draw.
         static func startingTool(remembered raw: String?) -> Tool {
             let tool = Tool(rawValue: raw ?? "") ?? .arrow
-            return [.select, .crop, .expandCanvas, .image].contains(tool) ? .arrow : tool
+            return [.select, .crop, .expandCanvas, .slice, .image].contains(tool) ? .arrow : tool
         }
 
         /// Saved ids first, then any tools added by a later version in the
@@ -2331,10 +2331,26 @@ enum ScreenshotSupport {
                                   blurLevel: annotation.blurLevel,
                                   blurStyle: annotation.blurStyle,
                                   blurTextOnly: annotation.blurTextOnly)
-        case .sticker, .select, .crop, .spotlight, .expandCanvas, .image:
+        case .sticker, .select, .crop, .spotlight, .expandCanvas, .slice, .image:
             return SelectionStyle(color: nil,
                                   stroke: nil,
                                   arrowStyle: nil)
+        }
+    }
+
+    struct SliceDraft: Equatable {
+        var topY: CGFloat
+        var bottomY: CGFloat
+
+        var minY: CGFloat { min(topY, bottomY) }
+        var maxY: CGFloat { max(topY, bottomY) }
+        var bandHeight: CGFloat { maxY - minY }
+
+        func clamped(withinHeight height: CGFloat) -> SliceDraft {
+            let limit = max(2, height - 1)
+            let clampedTop = min(max(1, round(topY)), limit)
+            let clampedBottom = min(max(1, round(bottomY)), limit)
+            return SliceDraft(topY: clampedTop, bottomY: clampedBottom)
         }
     }
 
